@@ -73,6 +73,23 @@ async def test_error_change_bypasses_interval(make_coordinator) -> None:
     assert len(published) == 2
 
 
+async def test_control_state_change_bypasses_interval(make_coordinator) -> None:
+    """Relay, neutral detection and backlight changes publish immediately."""
+    coordinator, published = _setup(make_coordinator, 3600)
+    with patch(f"{COORDINATOR}.time.monotonic", return_value=1000.0):
+        _feed(coordinator)
+        _feed(coordinator)  # throttled
+        assert len(published) == 1
+        for expected, (attr, value) in enumerate(
+            (("_neutral_monitoring", 0), ("_backlight", 3)), start=2
+        ):
+            setattr(coordinator, attr, value)
+            _feed(coordinator)
+            assert len(published) == expected, attr
+            _feed(coordinator)  # unchanged again: throttled
+            assert len(published) == expected, attr
+
+
 async def test_error_record_and_command_reply_bypass_interval(make_coordinator) -> None:
     coordinator, published = _setup(make_coordinator, 3600)
     with patch(f"{COORDINATOR}.time.monotonic", return_value=1000.0):

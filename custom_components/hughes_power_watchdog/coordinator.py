@@ -303,7 +303,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.report_mode: str = DEFAULT_REPORT_MODE
         self.report_interval: float = DEFAULT_REPORT_INTERVAL
         self._last_publish_time: float = 0.0
-        self._last_published_status: tuple[int, int | None] | None = None
+        self._last_published_status: tuple | None = None
 
         # Start background tasks
         self._start_background_tasks()
@@ -1966,12 +1966,18 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         In instantaneous mode every call publishes. In interval mode routine
         data is published at most once per interval; the values are simply the
-        latest parsed sample, never an average. A change of error code or
-        relay status, or force=True (error records, command replies), always
+        latest parsed sample, never an average. A change of error code, relay
+        status, neutral detection setting or backlight level (so a switch or
+        light the user just changed doesn't snap back), or force=True (error records, command replies), always
         publishes immediately.
         """
         now = time.monotonic()
-        status = (self._error_code, self._relay_status)
+        status = (
+            self._error_code,
+            self._relay_status,
+            self._neutral_monitoring,
+            self._backlight,
+        )
         if (
             not force
             and self.report_mode == REPORT_MODE_INTERVAL

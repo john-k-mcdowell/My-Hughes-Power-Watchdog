@@ -54,7 +54,7 @@ By default every sensor updates each time the watchdog reports (about once a sec
 - **Reporting mode** - **Instantaneous** (default) publishes every watchdog report. **Interval** publishes the latest values of all sensors once every N seconds.
 - **Report interval** - N, from 1 to 3600 seconds (default 30). Only available (editable) while the mode is Interval. These are instantaneous readings from that moment, not averages.
 
-Errors, relay changes and trips are always published immediately, whatever the interval. Cumulative energy (kWh) is counted by the watchdog itself, so a longer interval does not lose any energy. Both settings are remembered across restarts.
+Errors, relay changes, trips, and changes to the neutral detection or backlight settings are always published immediately, whatever the interval. Cumulative energy (kWh) is counted by the watchdog itself, so a longer interval does not lose any energy. Both settings are remembered across restarts.
 
 ### Available Sensors
 
