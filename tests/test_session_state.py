@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from bleak.exc import BleakError
+
 COORDINATOR = "custom_components.hughes_power_watchdog.coordinator"
 
 
@@ -77,3 +79,65 @@ async def test_disconnect_resets_state(make_coordinator) -> None:
 
     assert coordinator._client is None
     _assert_reset(coordinator)
+
+
+async def test_disconnect_drops_client_that_reports_disconnected(
+    make_coordinator,
+) -> None:
+    """A client that no longer reports being connected is dropped too."""
+    coordinator = make_coordinator("WD_V5_000000000000")
+    client = _fake_client(connected=False)
+    coordinator._client = client
+    _stale(coordinator)
+
+    await coordinator._disconnect()
+
+    client.disconnect.assert_not_called()
+    assert coordinator._client is None
+    _assert_reset(coordinator)
+
+
+async def test_failed_v2_init_drops_stale_connection(make_coordinator) -> None:
+    """A failed init on a stale connection must not be retried on it forever.
+
+    BlueZ can remove a connection's GATT objects while the client still
+    reports being connected, so every write fails with UnknownObject.
+    """
+    coordinator = make_coordinator("WD_E7_000000000000")
+    stale = _fake_client(connected=True)
+    stale.write_gatt_char = AsyncMock(
+        side_effect=BleakError(
+            '[org.freedesktop.DBus.Error.UnknownObject] Method "WriteValue" '
+            'with signature "aya{sv}" on interface '
+            '"org.bluez.GattCharacteristic1" doesn\'t exist'
+        )
+    )
+    coordinator._client = stale
+
+    await coordinator._request_device_status_v2()
+
+    stale.disconnect.assert_awaited_once()
+    assert coordinator._client is None
+
+    fresh = _fake_client(connected=True)
+    with (
+        patch(f"{COORDINATOR}.bluetooth.async_ble_device_from_address") as device,
+        patch(f"{COORDINATOR}.establish_connection", AsyncMock(return_value=fresh)),
+    ):
+        device.return_value = MagicMock()
+        assert await coordinator._ensure_connected() is fresh
+
+
+async def test_failed_v1_subscription_drops_stale_connection(
+    make_coordinator,
+) -> None:
+    """Same for V1: a failed subscription drops the connection."""
+    coordinator = make_coordinator("PMD_000000000000")
+    stale = _fake_client(connected=True)
+    stale.start_notify = AsyncMock(side_effect=BleakError("stale"))
+    coordinator._client = stale
+
+    await coordinator._request_device_status_v1()
+
+    stale.disconnect.assert_awaited_once()
+    assert coordinator._client is None

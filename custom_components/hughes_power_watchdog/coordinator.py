@@ -569,32 +569,35 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
     async def _disconnect(self) -> None:
-        """Disconnect from BLE device.
+        """Disconnect from BLE device and drop the client.
 
         Explicitly unsubscribes from notifications before disconnecting
-        to ensure clean teardown of BLE subscriptions.
+        to ensure clean teardown of BLE subscriptions. The client is
+        dropped even if it no longer reports being connected, so that
+        the next check establishes a new connection.
         """
         async with self._connection_lock:
-            if self._client and self._client.is_connected:
-                # Explicitly unsubscribe before disconnecting
-                try:
-                    if self._v1_notifications_active:
-                        await self._client.stop_notify(CHARACTERISTIC_UUID_TX)
-                        _LOGGER.debug("[%s] Unsubscribed from V1 notifications", self.device_name)
-                    elif self._v2_notifications_active:
-                        await self._client.stop_notify(V2_CHARACTERISTIC_UUID)
-                        _LOGGER.debug("[%s] Unsubscribed from V2 notifications", self.device_name)
-                except BleakError as err:
-                    _LOGGER.debug("[%s] Error unsubscribing: %s (continuing with disconnect)", self.device_name, err)
+            try:
+                if self._client and self._client.is_connected:
+                    # Explicitly unsubscribe before disconnecting
+                    try:
+                        if self._v1_notifications_active:
+                            await self._client.stop_notify(CHARACTERISTIC_UUID_TX)
+                            _LOGGER.debug("[%s] Unsubscribed from V1 notifications", self.device_name)
+                        elif self._v2_notifications_active:
+                            await self._client.stop_notify(V2_CHARACTERISTIC_UUID)
+                            _LOGGER.debug("[%s] Unsubscribed from V2 notifications", self.device_name)
+                    except BleakError as err:
+                        _LOGGER.debug("[%s] Error unsubscribing: %s (continuing with disconnect)", self.device_name, err)
 
-                try:
-                    await self._client.disconnect()
-                    _LOGGER.debug("Disconnected from %s", self.address)
-                except BleakError as err:
-                    _LOGGER.debug("Error disconnecting from %s: %s", self.address, err)
-                finally:
-                    self._client = None
-                    self._reset_session_state()
+                    try:
+                        await self._client.disconnect()
+                        _LOGGER.debug("Disconnected from %s", self.address)
+                    except BleakError as err:
+                        _LOGGER.debug("Error disconnecting from %s: %s", self.address, err)
+            finally:
+                self._client = None
+                self._reset_session_state()
 
     def _reset_session_state(self) -> None:
         """Forget the init and subscription state of the BLE connection."""
@@ -1152,7 +1155,11 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         except BleakError as err:
             _LOGGER.debug("[%s] V1: Error setting up subscription: %s", self.device_name, err)
-            self._v1_notifications_active = False
+            # The connection may be stale (e.g. BlueZ already removed its GATT
+            # objects while the client still reports being connected). Drop it,
+            # so that the next check establishes a new connection instead of
+            # retrying on the same one.
+            await self._disconnect()
 
     async def _request_device_status_v2(self) -> None:
         """Ensure V2 device has an active persistent notification subscription.
@@ -1226,8 +1233,8 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.device_name,
                 err,
             )
-            self._v2_initialized = False
-            self._v2_notifications_active = False
+            # See _request_device_status_v1: drop a possibly stale connection.
+            await self._disconnect()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Connection watchdog - ensures subscription is active.
