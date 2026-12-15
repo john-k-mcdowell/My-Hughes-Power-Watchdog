@@ -90,7 +90,43 @@ async def test_control_state_change_bypasses_interval(make_coordinator) -> None:
             assert len(published) == expected, attr
 
 
-async def test_error_record_and_command_reply_bypass_interval(make_coordinator) -> None:
+def _v2_error_packet(code: int) -> bytearray:
+    """Return a V2 ErrorReport packet holding one ongoing error record."""
+    record = bytearray(16)
+    record[4:9] = bytes((26, 12, 15, 8, 30))  # start time
+    record[9] = 0x55  # ongoing
+    record[15] = code
+    return bytearray(b"$yw@\x01\x01\x02\x00\x10" + record + b"q!")
+
+
+async def test_repeated_v2_error_report_is_throttled(make_coordinator) -> None:
+    """A WD_E7 sends the same ErrorReport after every data packet (issue #27)."""
+    coordinator, published = _setup(make_coordinator, 30)
+    with patch(f"{COORDINATOR}.time.monotonic", return_value=1000.0):
+        coordinator._notification_handler_v2(0, _v2_error_packet(8))
+        coordinator._notification_handler_v2(0, _v2_error_packet(8))
+        coordinator._notification_handler_v2(0, _v2_error_packet(8))
+        assert len(published) == 1
+        coordinator._notification_handler_v2(0, _v2_error_packet(3))  # changed
+    assert len(published) == 2
+
+
+async def test_repeated_v1_error_record_is_throttled(make_coordinator) -> None:
+    coordinator, published = _setup(make_coordinator, 30)
+    record = bytearray(16)
+    record[0:2] = b"Er"
+    record[9] = 0x55
+    record[15] = 8
+    with patch(f"{COORDINATOR}.time.monotonic", return_value=1000.0):
+        coordinator._notification_handler_v1(0, bytearray(record))
+        coordinator._notification_handler_v1(0, bytearray(record))
+        assert len(published) == 1
+        record[15] = 3  # same record id, new content
+        coordinator._notification_handler_v1(0, bytearray(record))
+    assert len(published) == 2
+
+
+async def test_command_reply_bypasses_interval(make_coordinator) -> None:
     coordinator, published = _setup(make_coordinator, 3600)
     with patch(f"{COORDINATOR}.time.monotonic", return_value=1000.0):
         _feed(coordinator)

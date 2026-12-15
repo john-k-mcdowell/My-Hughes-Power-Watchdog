@@ -1294,7 +1294,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Check if this is a V1 error record (starts with 'Er' = 0x45 0x72)
         if len(data) >= 2 and data[0:2] == b'\x45\x72':
             self._parse_error_packet_v1(bytes(data))
-            self._publish(force=True)
+            self._publish()
             return
 
         # Short ASCII command acknowledgments (e.g. "relay on") are not data
@@ -1583,8 +1583,10 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         if msg_type == V2_MSG_TYPE_ERROR:
+            # Sent after every data packet by some devices (WD_E7), so only a
+            # change in the records may bypass the report interval.
             self._parse_error_packet_v2(data)
-            self._publish(force=True)
+            self._publish()
             return
 
         # Only parse data packets (DLReport, type 0x01)
@@ -1966,10 +1968,10 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         In instantaneous mode every call publishes. In interval mode routine
         data is published at most once per interval; the values are simply the
-        latest parsed sample, never an average. A change of error code, relay
-        status, neutral detection setting or backlight level (so a switch or
-        light the user just changed doesn't snap back), or force=True (error records, command replies), always
-        publishes immediately.
+        latest parsed sample, never an average. These publish immediately: a
+        change of error code, error records, relay status, neutral detection
+        setting or backlight level (so a switch or light the user just changed
+        doesn't snap back), and force=True (command replies).
         """
         now = time.monotonic()
         status = (
@@ -1977,6 +1979,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._relay_status,
             self._neutral_monitoring,
             self._backlight,
+            tuple(tuple(record.values()) for record in self._errors),
         )
         if (
             not force
