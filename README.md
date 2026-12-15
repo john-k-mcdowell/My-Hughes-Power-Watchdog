@@ -47,6 +47,15 @@ Starting with v0.6.0, the integration uses a **push-based model** for real-time 
 
 > **Note:** The real-time push model has been validated on both Gen 1 and Gen 2 devices. If you encounter issues with a specific model, please enable debug logging and report any issues via [GitHub issues](https://github.com/john-k-mcdowell/My-Hughes-Power-Watchdog/issues).
 
+### Update Frequency (v0.14.0)
+
+By default every sensor updates each time the watchdog reports (about once a second), which can grow the Home Assistant database quickly (roughly 125 MB a day). Two configuration entities on the device control this, and can be put on a dashboard or changed from automations:
+
+- **Reporting mode** - **Instantaneous** (default) publishes every watchdog report. **Interval** publishes the latest values of all sensors once every N seconds.
+- **Report interval** - N, from 1 to 3600 seconds (default 30). Only available (editable) while the mode is Interval. These are instantaneous readings from that moment, not averages.
+
+Errors, relay changes and trips are always published immediately, whatever the interval. Cumulative energy (kWh) is counted by the watchdog itself, so a longer interval does not lose any energy. Both settings are remembered across restarts.
+
 ### Available Sensors
 
 **All Models:**

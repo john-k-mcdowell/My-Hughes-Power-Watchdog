@@ -6,11 +6,25 @@ DOMAIN = "hughes_power_watchdog"
 NAME = "Hughes Power Watchdog"
 
 # Platforms
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.LIGHT, Platform.SENSOR, Platform.SWITCH, Platform.TODO]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.LIGHT, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH, Platform.TODO]
 
 # Configuration
 CONF_MAC_ADDRESS = "mac_address"
 CONF_DUAL_LINE = "dual_line"
+
+# How often routine sensor values are published to Home Assistant. Set with
+# the "Reporting mode" select and "Report interval" number entities.
+SELECT_REPORT_MODE = "report_mode"
+NUMBER_REPORT_INTERVAL = "report_interval"
+REPORT_MODE_INSTANTANEOUS = "instantaneous"  # publish every device report (~1 s)
+REPORT_MODE_INTERVAL = "interval"  # publish the latest values every N seconds
+DEFAULT_REPORT_MODE = REPORT_MODE_INSTANTANEOUS
+DEFAULT_REPORT_INTERVAL = 30  # seconds
+MIN_REPORT_INTERVAL = 1
+MAX_REPORT_INTERVAL = 3600
+
+# Dispatcher signal (suffixed with the entry id) sent when the reporting mode changes
+SIGNAL_REPORT_MODE_CHANGED = f"{DOMAIN}_report_mode_changed"
 
 # Device name prefixes that we look for
 # V1 devices: PMD, PWS, PMS (use V1/legacy protocol)

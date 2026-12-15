@@ -29,5 +29,21 @@
       "already_configured": "Device is already configured",
       "no_devices_found": "No Hughes Power Watchdog devices found"
     }
+  },
+  "entity": {
+    "select": {
+      "report_mode": {
+        "name": "Reporting mode",
+        "state": {
+          "instantaneous": "Instantaneous",
+          "interval": "Interval"
+        }
+      }
+    },
+    "number": {
+      "report_interval": {
+        "name": "Report interval"
+      }
+    }
   }
 }

@@ -135,6 +135,9 @@ from .const import (
     # Shared constants
     CONF_DUAL_LINE,
     CONNECTION_CHECK_INTERVAL,
+    DEFAULT_REPORT_INTERVAL,
+    DEFAULT_REPORT_MODE,
+    REPORT_MODE_INTERVAL,
     CONNECTION_DELAY_REDUCTION,
     CONNECTION_MAX_ATTEMPTS,
     CONNECTION_MAX_DELAY,
@@ -293,6 +296,14 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Monitoring state (for entity availability)
         self._monitoring_enabled: bool = True
+
+        # Publish throttling (set by the select/number entities): in interval
+        # mode routine data goes out every report_interval seconds; errors,
+        # relay changes and command replies always go out immediately.
+        self.report_mode: str = DEFAULT_REPORT_MODE
+        self.report_interval: float = DEFAULT_REPORT_INTERVAL
+        self._last_publish_time: float = 0.0
+        self._last_published_status: tuple[int, int | None] | None = None
 
         # Start background tasks
         self._start_background_tasks()
@@ -1243,8 +1254,10 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Ensure subscription/connection is active
             await self._request_device_status()
 
-            # Return current data (continuously updated by the notification handler)
-            return self._build_data_dict()
+            # Return the last published data. Publishing fresh values here
+            # would bypass the report interval; the notification handlers
+            # publish new values themselves.
+            return self.data or self._build_data_dict()
 
         except BleakError as err:
             raise UpdateFailed(f"BLE communication error: {err}") from err
@@ -1281,7 +1294,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Check if this is a V1 error record (starts with 'Er' = 0x45 0x72)
         if len(data) >= 2 and data[0:2] == b'\x45\x72':
             self._parse_error_packet_v1(bytes(data))
-            self.async_set_updated_data(self._build_data_dict())
+            self._publish(force=True)
             return
 
         # Short ASCII command acknowledgments (e.g. "relay on") are not data
@@ -1298,7 +1311,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "[%s] V1: Device confirmed restart after trip",
                     self.device_name,
                 )
-            self.async_set_updated_data(self._build_data_dict())
+            self._publish(force=True)
             return
 
         # Append data to buffer
@@ -1317,7 +1330,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Push updated data to all entities immediately
         if updated and self._line_1_data:
-            self.async_set_updated_data(self._build_data_dict())
+            self._publish()
 
     def _record_v1_error_code(self, error_code: int) -> None:
         """Store a V1 packet's error code and latch trip errors (E3/E4/E8)."""
@@ -1485,7 +1498,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._parse_data_packet_v2(data)
             # Push updated data to all entities immediately
             if self._line_1_data:
-                self.async_set_updated_data(self._build_data_dict())
+                self._publish()
         else:
             # Buffer data if it doesn't start with header (continuation)
             self._data_buffer.extend(data)
@@ -1571,7 +1584,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if msg_type == V2_MSG_TYPE_ERROR:
             self._parse_error_packet_v2(data)
-            self.async_set_updated_data(self._build_data_dict())
+            self._publish(force=True)
             return
 
         # Only parse data packets (DLReport, type 0x01)
@@ -1947,6 +1960,28 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._errors = parsed_errors
         _LOGGER.debug("[%s] V2: Parsed %d error records", self.device_name, len(self._errors))
+
+    def _publish(self, force: bool = False) -> None:
+        """Push the latest values to entities, honouring the report interval.
+
+        In instantaneous mode every call publishes. In interval mode routine
+        data is published at most once per interval; the values are simply the
+        latest parsed sample, never an average. A change of error code or
+        relay status, or force=True (error records, command replies), always
+        publishes immediately.
+        """
+        now = time.monotonic()
+        status = (self._error_code, self._relay_status)
+        if (
+            not force
+            and self.report_mode == REPORT_MODE_INTERVAL
+            and status == self._last_published_status
+            and now - self._last_publish_time < self.report_interval
+        ):
+            return
+        self._last_publish_time = now
+        self._last_published_status = status
+        self.async_set_updated_data(self._build_data_dict())
 
     def _build_data_dict(self) -> dict[str, Any]:
         """Build data dictionary for entities."""
