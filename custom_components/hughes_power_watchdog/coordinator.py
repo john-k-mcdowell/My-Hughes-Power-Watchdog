@@ -128,6 +128,8 @@ from .const import (
     V2_DUAL_BLOCK_L2_LINE_ID,
     V2_DUAL_BLOCK_L2_POWER_FACTOR_START,
     V2_DUAL_BLOCK_L2_POWER_FACTOR_END,
+    V2_DUAL_BLOCK_RELAY_OPEN_BIT,
+    V2_DUAL_BLOCK_TRIP_ERROR_CODES,
     # V1 protocol UUIDs
     LEGACY_SERVICE_UUID,
     # Shared constants
@@ -1679,11 +1681,9 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         These fields are confirmed by the Android app source code and, for
         power factor/neutral monitoring, by a packet capture reported in
         issue #14. Byte 42 is relay status (0x00=ON) on single-block (30A)
-        packets, confirmed working in 0.9.2 and reported broken in 0.10.0
-        by issue #14's gearhead765 comment, but on dual-block (50A) packets
-        that same byte position is a block/line identifier that never
-        changes with real relay state (confirmed on a WD_E5 by issue #14's
-        original report) - pass is_dual_block to select the right meaning.
+        packets. On dual-block (50A) packets the low bit is a block/line
+        identifier, bit 0x10 is set after a commanded open, and an E3/E4/E8
+        trip also counts as open (experimental, issues #17/#26) - pass is_dual_block to select the right meaning.
         """
         # Power factor (bytes 25-28, uint32 / 1000)
         pf_bytes = data[V2_BYTE_POWER_FACTOR_START:V2_BYTE_POWER_FACTOR_END]
@@ -1728,12 +1728,21 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         error_code = data[V2_BYTE_ERROR_CODE]
         self._error_code = error_code
 
-        # Byte 42: relay status on single-block (30A) packets, but a
-        # block/line identifier (not relay state) on dual-block (50A)
-        # packets - see issue #14.
+        # Byte 42: relay status on single-block (30A) packets (0x00=ON).
+        # On dual-block (50A) packets the low bit is the block/line ID and
+        # bit 0x10 is set while the relay is open after a commanded open
+        # (experimental: WD_E7 and WD_E5, issues #17/#26). A trip (E3/E4/E8)
+        # leaves that bit clear (seen for E8 on a WD_E5, issue #26) but opens
+        # the relay, so those errors also count. Stored as 0x10 (open) or
+        # 0x00 (on) so the entities' 0x00 = ON check still works.
         byte_42 = data[V2_BYTE_LINE_ID]
         if is_dual_block:
-            self._relay_status = None
+            tripped = (
+                error_code in V2_DUAL_BLOCK_TRIP_ERROR_CODES
+                or data[V2_DUAL_BLOCK_L2_ERROR_CODE] in V2_DUAL_BLOCK_TRIP_ERROR_CODES
+            )
+            open_bit = byte_42 & V2_DUAL_BLOCK_RELAY_OPEN_BIT
+            self._relay_status = V2_DUAL_BLOCK_RELAY_OPEN_BIT if tripped else open_bit
         else:
             self._relay_status = byte_42
 
