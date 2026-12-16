@@ -142,6 +142,7 @@ from .const import (
     CONNECTION_MAX_ATTEMPTS,
     CONNECTION_MAX_DELAY,
     DATA_COLLECTION_TIMEOUT,
+    DISCONNECT_TIMEOUT,
     DATA_CONVERSION_FACTOR,
     FREQUENCY_CONVERSION_FACTOR,
     DOMAIN,
@@ -568,36 +569,62 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"Failed to connect to {self.address} after {CONNECTION_MAX_ATTEMPTS} attempts: {last_error}"
             )
 
-    async def _disconnect(self) -> None:
+    async def _disconnect(self, client: BleakClient | None = None) -> None:
         """Disconnect from BLE device and drop the client.
 
         Explicitly unsubscribes from notifications before disconnecting
         to ensure clean teardown of BLE subscriptions. The client is
-        dropped even if it no longer reports being connected, so that
-        the next check establishes a new connection.
+        dropped even if it no longer reports being connected, or if BlueZ
+        doesn't answer within DISCONNECT_TIMEOUT, so that the next check
+        establishes a new connection.
+
+        If client is given, only that connection is dropped: if another task
+        has replaced it in the meantime, the new connection is kept.
         """
         async with self._connection_lock:
+            if client is None:
+                client = self._client
+            elif client is not self._client:
+                return
             try:
-                if self._client and self._client.is_connected:
-                    # Explicitly unsubscribe before disconnecting
-                    try:
-                        if self._v1_notifications_active:
-                            await self._client.stop_notify(CHARACTERISTIC_UUID_TX)
-                            _LOGGER.debug("[%s] Unsubscribed from V1 notifications", self.device_name)
-                        elif self._v2_notifications_active:
-                            await self._client.stop_notify(V2_CHARACTERISTIC_UUID)
-                            _LOGGER.debug("[%s] Unsubscribed from V2 notifications", self.device_name)
-                    except BleakError as err:
-                        _LOGGER.debug("[%s] Error unsubscribing: %s (continuing with disconnect)", self.device_name, err)
-
-                    try:
-                        await self._client.disconnect()
-                        _LOGGER.debug("Disconnected from %s", self.address)
-                    except BleakError as err:
-                        _LOGGER.debug("Error disconnecting from %s: %s", self.address, err)
+                if client is not None and client.is_connected:
+                    await self._unsubscribe(client)
+                    await self._disconnect_client(client)
             finally:
                 self._client = None
                 self._reset_session_state()
+
+    async def _unsubscribe(self, client: BleakClient) -> None:
+        """Unsubscribe from notifications, within DISCONNECT_TIMEOUT."""
+        try:
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
+                if self._v1_notifications_active:
+                    await client.stop_notify(CHARACTERISTIC_UUID_TX)
+                    _LOGGER.debug("[%s] Unsubscribed from V1 notifications", self.device_name)
+                elif self._v2_notifications_active:
+                    await client.stop_notify(V2_CHARACTERISTIC_UUID)
+                    _LOGGER.debug("[%s] Unsubscribed from V2 notifications", self.device_name)
+        except (BleakError, TimeoutError) as err:
+            _LOGGER.debug(
+                "[%s] Error unsubscribing: %r (continuing with disconnect)",
+                self.device_name,
+                err,
+            )
+
+    async def _disconnect_client(self, client: BleakClient) -> None:
+        """Disconnect, giving up after DISCONNECT_TIMEOUT."""
+        try:
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
+                await client.disconnect()
+            _LOGGER.debug("Disconnected from %s", self.address)
+        except BleakError as err:
+            _LOGGER.debug("Error disconnecting from %s: %s", self.address, err)
+        except TimeoutError:
+            _LOGGER.warning(
+                "[%s] Disconnect timed out after %d seconds, dropping the connection",
+                self.device_name,
+                DISCONNECT_TIMEOUT,
+            )
 
     def _reset_session_state(self) -> None:
         """Forget the init and subscription state of the BLE connection."""
@@ -1123,9 +1150,8 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         entities via async_set_updated_data() in the notification handler.
         Called by the connection watchdog to reconnect if needed.
         """
+        client = await self._ensure_connected()
         try:
-            client = await self._ensure_connected()
-
             if not self._v1_notifications_active:
                 self._data_buffer = bytearray()
 
@@ -1159,7 +1185,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # objects while the client still reports being connected). Drop it,
             # so that the next check establishes a new connection instead of
             # retrying on the same one.
-            await self._disconnect()
+            await self._disconnect(client)
 
     async def _request_device_status_v2(self) -> None:
         """Ensure V2 device has an active persistent notification subscription.
@@ -1170,9 +1196,8 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         via async_set_updated_data() in the notification handler.
         Called by the connection watchdog to reconnect if needed.
         """
+        client = await self._ensure_connected()
         try:
-            client = await self._ensure_connected()
-
             # Send initialization command if not yet done
             if not self._v2_initialized:
                 self._data_buffer = bytearray()
@@ -1234,7 +1259,7 @@ class HughesPowerWatchdogCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 err,
             )
             # See _request_device_status_v1: drop a possibly stale connection.
-            await self._disconnect()
+            await self._disconnect(client)
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Connection watchdog - ensures subscription is active.

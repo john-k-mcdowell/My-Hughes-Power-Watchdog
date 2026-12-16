@@ -43,6 +43,7 @@ CONNECTION_MAX_ATTEMPTS = 3  # Maximum connection retry attempts
 CONNECTION_MAX_DELAY = 6.0  # Maximum retry delay in seconds
 CONNECTION_DELAY_REDUCTION = 0.75  # Multiply delay by this on success
 DATA_COLLECTION_TIMEOUT = 3  # seconds - wait for device to send data chunks
+DISCONNECT_TIMEOUT = 10  # seconds - give up on a disconnect BlueZ doesn't answer
 
 # =============================================================================
 # V1 PROTOCOL (PMD/PWS/PMS devices)
