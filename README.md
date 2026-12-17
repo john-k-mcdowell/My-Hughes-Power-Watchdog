@@ -242,6 +242,9 @@ Home Assistant 2026.11 changed how dashboards label entities: a card, badge or r
 - Toggle the Monitoring Switch off and on
 - Restart the integration
 
+### Sensors Stop Updating and the Log Shows Repeated Connection Errors
+If the log keeps showing Bluetooth errors such as "Not connected" or `UnknownObject`, or the integration seems stuck reconnecting, the Bluetooth adapter on the Home Assistant machine may have a weak signal to the Watchdog, and in rare cases the Linux Bluetooth service (BlueZ) stops answering disconnect requests. The integration now gives up on such a request after 10 seconds and retries, but it cannot clear a stuck BlueZ. To recover, run `systemctl restart bluetooth` on the host, or turn the Bluetooth adapter off and on. To avoid it, improve the signal, for example with an external-antenna USB adapter, or use an ESP32 Bluetooth proxy. A proxy does not need to be next to the Watchdog, just somewhere with a better signal than the adapter on the Home Assistant machine. Proxies do not use BlueZ.
+
 ## Development
 
 Unit tests live in `tests/` and run with `pytest`. Using [uv](https://docs.astral.sh/uv/):
