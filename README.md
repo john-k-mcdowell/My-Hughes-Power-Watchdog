@@ -47,6 +47,15 @@ Starting with v0.6.0, the integration uses a **push-based model** for real-time 
 
 > **Note:** The real-time push model has been validated on both Gen 1 and Gen 2 devices. If you encounter issues with a specific model, please enable debug logging and report any issues via [GitHub issues](https://github.com/john-k-mcdowell/My-Hughes-Power-Watchdog/issues).
 
+### Update Frequency (v0.14.0)
+
+By default every sensor updates each time the watchdog reports (about once a second), which can grow the Home Assistant database quickly (roughly 125 MB a day). Two configuration entities on the device control this, and can be put on a dashboard or changed from automations:
+
+- **Reporting mode** - **Instantaneous** (default) publishes every watchdog report. **Interval** publishes the latest values of all sensors once every N seconds.
+- **Report interval** - N, from 1 to 3600 seconds (default 30). Only available (editable) while the mode is Interval. These are instantaneous readings from that moment, not averages.
+
+Errors, relay changes, trips, and changes to the neutral detection or backlight settings are always published immediately, whatever the interval. Cumulative energy (kWh) is counted by the watchdog itself, so a longer interval does not lose any energy. Both settings are remembered across restarts.
+
 ### Available Sensors
 
 **All Models:**
@@ -232,6 +241,9 @@ Home Assistant 2026.11 changed how dashboards label entities: a card, badge or r
 - Disconnect any mobile apps connected to the Hughes device
 - Toggle the Monitoring Switch off and on
 - Restart the integration
+
+### Sensors Stop Updating and the Log Shows Repeated Connection Errors
+If the log keeps showing Bluetooth errors such as "Not connected" or `UnknownObject`, or the integration seems stuck reconnecting, the Bluetooth adapter on the Home Assistant machine may have a weak signal to the Watchdog, and in rare cases the Linux Bluetooth service (BlueZ) stops answering disconnect requests. The integration now gives up on such a request after 10 seconds and retries, but it cannot clear a stuck BlueZ. To recover, run `systemctl restart bluetooth` on the host, or turn the Bluetooth adapter off and on. To avoid it, improve the signal, for example with an external-antenna USB adapter, or use an ESP32 Bluetooth proxy. A proxy does not need to be next to the Watchdog, just somewhere with a better signal than the adapter on the Home Assistant machine. Proxies do not use BlueZ.
 
 ## Development
 

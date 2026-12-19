@@ -19,8 +19,10 @@ custom_components/hughes_power_watchdog/
   coordinator.py     - BLE data coordinator (connection, parsing, commands, push updates)
   light.py           - Light entity (backlight brightness control; V2 only, V1 disabled)
   manifest.json      - HA integration manifest with BLE device name filters
+  number.py          - Number entity (report interval, 1-3600 s)
+  select.py          - Select entity (reporting mode: instantaneous / interval)
   sensor.py          - Sensor entities (voltage, current, power, energy, etc.)
-  strings.json       - UI strings for config flow (source for translations/en.json)
+  strings.json       - UI strings for config flow and the select/number entity names (source for translations/en.json)
   switch.py          - Switch entities (monitoring, relay, neutral detection control)
   todo.py            - To-Do list entity showing the device error log
   translations/      - Translated config flow strings (en.json)
@@ -30,13 +32,14 @@ custom_components/hughes_power_watchdog/
 ## Module Descriptions
 
 ### `__init__.py`
-Entry point for the integration. Creates the `HughesPowerWatchdogCoordinator` and forwards platform setup to sensor, binary_sensor, switch, button, light, and todo modules.
+Entry point for the integration. Creates the `HughesPowerWatchdogCoordinator`, forwards platform setup to sensor, binary_sensor, switch, button, light, select, number, and todo modules.
 
 ### `const.py`
 All constants organized by section:
 - **Device name prefixes** - V1 (PMD/PWS/PMS) and V2 (WD_V5/WD_E5/WD_V6/WD_E6/WD_E7/WD_V7)
 - **V1 protocol** - Service/characteristic UUIDs, byte positions for 40-byte data packets, power factor (bytes 20-22, x1000), frequency field (bytes 31-34), ASCII command strings (relayOn, reset, setTime, backLight, deleteAllRecord)
 - **V2 protocol** - Service/characteristic UUID, framing constants ($yw@ header, q! tail), protocol version, sequence max, command IDs (0x01-0x0D), message types, byte positions for all single-block fields (bytes 9-42), dual-block Line 2 fields (bytes 43-76), relay/neutral command payload values, ResultRes success code. Byte 34/68 is the neutral-monitoring enable/bypass setting (not a fault flag). Byte 42 is relay status on single-block (30A) packets; on dual-block (50A) packets its low bit is the block/line ID and bit 0x10 means relay open after a commanded open, and an E3/E4/E8 error also counts as open (experimental, `V2_DUAL_BLOCK_RELAY_OPEN_BIT`, `V2_DUAL_BLOCK_TRIP_ERROR_CODES`, issues #17/#26), as in byte 76 for Line 2.
+- **Update-frequency settings** - `REPORT_MODE_INSTANTANEOUS` / `REPORT_MODE_INTERVAL`, `MIN_REPORT_INTERVAL`=1 to `MAX_REPORT_INTERVAL`=3600 s, defaults instantaneous / 30 s, entity keys `SELECT_REPORT_MODE` / `NUMBER_REPORT_INTERVAL`
 - **Sensor keys** - String identifiers for all sensor types including backlight
 - **Entity keys** - Switch (monitoring, relay, neutral detection control), button (energy reset, error delete, trip restart), light (backlight)
 - **Error codes** - E1-E9, F1-F2 mapping dict
@@ -46,7 +49,8 @@ All constants organized by section:
 ### `coordinator.py`
 The core BLE data coordinator. Key responsibilities:
 - **Protocol detection** - Two-step: name-based guess, then service UUID confirmation
-- **Connection management** - Lock-protected connect/disconnect, exponential backoff retry
+- **Connection management** - Lock-protected connect/disconnect, exponential backoff retry. If setting up the subscription or V2 init fails with a `BleakError`, the connection is disconnected and the client dropped, so the next check reconnects instead of reusing a stale connection (PR #28). Unsubscribe and disconnect each give up after `DISCONNECT_TIMEOUT` (10 s) so a BlueZ that never answers can't hold the connection lock, and a failed setup drops only the client that failed, not a newer one (PR #29). A BlueZ that stays stuck (keeps reporting the device connected and ignores Disconnect) is an upstream fault the integration can't clear; setup keeps retrying until the adapter or bluetooth service is reset
+- **Publish throttling (v0.14)** - `report_mode` / `report_interval` are plain attributes set by the select and number entities (defaults instantaneous / 30 s). All handlers publish through `_publish(force=False)`. In instantaneous mode every call pushes. In interval mode routine data is pushed at most once per interval (monotonic clock); the pushed dict is the latest parsed sample, never an average. Changes of error code, error records, relay status, neutral detection setting or backlight level, and command replies (`force=True`), always push immediately; a repeated identical error report (a WD_E7 sends one after every data packet) is throttled. `_async_update_data` (30 s connection check) returns the cached `self.data` so it never bypasses the interval
 - **V1 notification handler** - Buffers incoming chunks and drains every complete 40-byte packet from the buffer per notification (50A dual-line devices send Line 1 and Line 2 as two concatenated packets in one notification), extracts V/I/P/E/error/frequency/power factor per packet, identifies Line 1 vs Line 2
 - **V2 notification handler** - Parses $yw@ framed packets, extracts all fields including extended fields (output voltage, frequency, temperature, error code, power factor, boost mode, neutral monitoring setting, relay status [30A: byte 42; 50A: bit 0x10 of byte 42 or an E3/E4/E8 error, experimental], backlight). Also detects ResultRes acknowledgment packets for command responses.
 - **V2 dual-block decoder** - Handles 79-byte packets from 50A devices with two 34-byte data blocks
@@ -78,6 +82,9 @@ Key properties:
 - `is_v2_protocol` - True for V2 devices (WD_V5/E5/V6/E6)
 - `is_dual_line` - True once the device is known to have a second line (50A). Remembered in the config entry across restarts, so Line 2 sensors exist immediately after a restart
 - `has_booster` - True for V8/V9/E8/E9 models that report real output voltage (V5/E5/V6/E6 mirror energy counter in that field)
+
+### `select.py` / `number.py`
+Configuration entities (EntityCategory.CONFIG, `RestoreEntity`, always available) that set the coordinator's `report_mode` (Instantaneous | Interval) and `report_interval` (1-3600 s). They restore their last value on startup (the number uses `RestoreNumber`, so its value survives while unavailable) and need no integration reload. The number is unavailable while the mode is Instantaneous; the select sends a `SIGNAL_REPORT_MODE_CHANGED_<entry_id>` dispatcher signal so the number rewrites its state.
 
 ### `sensor.py`
 HA sensor entities:
@@ -143,7 +150,7 @@ coordinator._notification_handler_v1/v2()
   v
 coordinator._build_data_dict()
   |
-  | (async_set_updated_data)
+  | (_publish: every report, or once per interval; async_set_updated_data)
   v
 HA CoordinatorEntity updates -> sensor/binary_sensor/switch/light entities
 
@@ -197,6 +204,7 @@ The repository is installed through HACS, which Home Assistant 2026.11 and newer
 - `fakes.py` - Fake BLE client with a V1-style GATT table
 - `test_v1_commands.py` - V1 energy reset and backlight commands: payloads and clamping, acks, failure handling, light assumed state and restore, button platform setup for V1 and V2, and the light platform (V1 disabled unless the flag is on, V2 always)
 - `test_v1_power_factor.py` - V1 power factor decoding (checked against real Gen 1 50A packets and P / (V × I)), range check, sensor creation for V1
+- `test_report_interval.py` - Instantaneous vs interval publishing (latest sample, no averaging), forced publishes for error/relay/command replies, cached connection check, select/number set and restore (invalid saved values ignored), defaults
 - `test_session_state.py` - Init/subscription state reset on new connections and disconnects
 
 ## Version History
